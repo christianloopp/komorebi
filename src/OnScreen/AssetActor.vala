@@ -41,10 +41,6 @@ namespace Komorebi.OnScreen {
         public void setAsset() {
 
             if(!assetVisible) {
-                pixbuf = null;
-                image.set_data (pixbuf.get_pixels(), pixbuf.has_alpha ? Cogl.PixelFormat.RGBA_8888 : Cogl.PixelFormat.RGB_888,
-                            pixbuf.get_width(), pixbuf.get_height(),
-                            pixbuf.get_rowstride());
                 fadeOut();
                 return;
             }
@@ -62,14 +58,28 @@ namespace Komorebi.OnScreen {
                 return;
             }
 
-            if(assetWidth != 0 && assetHeight != 0)
-                pixbuf = new Gdk.Pixbuf.from_file_at_scale(assetPath, assetWidth, assetHeight, false);
-            else
-                pixbuf = new Gdk.Pixbuf.from_file(assetPath);
+            try {
+                if(assetWidth != 0 && assetHeight != 0)
+                    pixbuf = new Gdk.Pixbuf.from_file_at_scale(assetPath, assetWidth, assetHeight, false);
+                else
+                    pixbuf = new Gdk.Pixbuf.from_file(assetPath);
+            } catch (GLib.Error e) {
+                print(@"[WARNING]: could not load asset '$assetPath': $(e.message)\n");
+                return;
+            }
 
-            image.set_data (pixbuf.get_pixels(), pixbuf.has_alpha ? Cogl.PixelFormat.RGBA_8888 : Cogl.PixelFormat.RGB_888,
-                            pixbuf.get_width(), pixbuf.get_height(),
-                            pixbuf.get_rowstride());
+            var rgbaPixbuf = Utilities.ensureRGBA (pixbuf);
+
+            // Some GL/EGL fallbacks can't create textures; treat it as "no asset"
+            // rather than letting the uncaught error print a CRITICAL.
+            try {
+                image.set_data (rgbaPixbuf.get_pixels(), Cogl.PixelFormat.RGBA_8888,
+                                rgbaPixbuf.get_width(), rgbaPixbuf.get_height(),
+                                rgbaPixbuf.get_rowstride());
+            } catch (GLib.Error e) {
+                print(@"[WARNING]: could not upload asset texture: $(e.message)\n");
+                return;
+            }
 
 
             x = 0;

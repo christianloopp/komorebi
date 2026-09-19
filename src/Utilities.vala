@@ -98,35 +98,60 @@ namespace Komorebi.Utilities {
 
 		Pixbuf IconPixbuf = null;
 
-		if(icon == null || icon == "")
-			return IconPixbuf;
-
 		/* Try those methods:
 		 * 1- Icon is a file, somewhere in '/'.
 		 * 2- Icon is an icon in a IconTheme.
 		 * 3- Icon isn't in the current IconTheme.
 		 * 4- Icon is not available, use default.
 		 */
-		if(File.new_for_path(icon).query_exists()) {
-			IconPixbuf = new Pixbuf.from_file_at_scale(icon, size, size, false);
-			return IconPixbuf;
+		if(icon != null && icon != "") {
+			try {
+				if(File.new_for_path(icon).query_exists())
+					IconPixbuf = new Pixbuf.from_file_at_scale(icon, size, size, false);
+				else {
+					Gtk.IconTheme _IconTheme = Gtk.IconTheme.get_default ();
+					_IconTheme.prepend_search_path("/usr/share/pixmaps/");
+					IconPixbuf = _IconTheme.load_icon (icon, size, IconLookupFlags.FORCE_SIZE);
+				}
+			} catch (Error e) {
+				IconPixbuf = null;
+			}
 		}
 
-
-		Gtk.IconTheme _IconTheme = Gtk.IconTheme.get_default ();
-		_IconTheme.prepend_search_path("/usr/share/pixmaps/");
-
-
-		try {
-			IconPixbuf = _IconTheme.load_icon (icon, size, IconLookupFlags.FORCE_SIZE);
-		} catch (Error e) {
-			if(IconPixbuf == null)
-				IconPixbuf = _IconTheme.load_icon ("application-default-icon", size, IconLookupFlags.FORCE_SIZE);
+		// Theme fallback.
+		if(IconPixbuf == null) {
+			try {
+				IconPixbuf = Gtk.IconTheme.get_default ()
+					.load_icon ("application-default-icon", size, IconLookupFlags.FORCE_SIZE);
+			} catch (Error e) {
+				IconPixbuf = null;
+			}
 		}
 
+		// Last resort: a blank, correctly-sized pixbuf. Never return null —
+		// callers feed this straight into Clutter.Image.set_data, and a null
+		// pixbuf crashes the whole app.
+		if(IconPixbuf == null) {
+			IconPixbuf = new Pixbuf (Gdk.Colorspace.RGB, true, 8, size, size);
+			IconPixbuf.fill (0x00000000);
+		}
 
 		return IconPixbuf;
 
+	}
+
+	/* Returns an RGBA (32-bit) version of the pixbuf.
+	 *
+	 * Many GPU drivers / GLES backends cannot create 24-bit RGB_888 textures
+	 * and abort with a fatal "Failed to create texture 2d due to size/format
+	 * constraints" Cogl error. Uploading RGBA_8888 data avoids that, so every
+	 * Clutter.Image.set_data caller should pass a pixbuf through this first. */
+	public Pixbuf ensureRGBA (Pixbuf pixbuf) {
+
+		if(pixbuf.has_alpha)
+			return pixbuf;
+
+		return pixbuf.add_alpha (false, 0, 0, 0);
 	}
 
 	/* TAKEN FROM ACIS --- Until Acis is public */
@@ -248,7 +273,51 @@ namespace Komorebi.Utilities {
 
 	}
 
+	/*
+	 * Returns `value` when it is one of the allowed choices, otherwise the
+	 * given fallback. Used to constrain enum-like config fields coming from
+	 * an untrusted wallpaper pack to values the renderer actually handles.
+	 */
+	public string validatedChoice (string? value, string[] allowed, string fallback) {
+
+		if(value != null)
+			foreach(var choice in allowed)
+				if(value == choice)
+					return value;
+
+		if(value != null && value != "")
+			print(@"[WARNING]: invalid config value '$value', using '$fallback'\n");
+
+		return fallback;
+	}
+
+	/*
+	 * A wallpaper/file name coming from a config file must be a single, plain
+	 * path component. Reject empty values, path separators, and "." / ".." so a
+	 * malicious pack can't escape the wallpapers directory via traversal.
+	 */
+	public bool isSafePathComponent (string? name) {
+
+		if(name == null || name == "" || name == "." || name == "..")
+			return false;
+
+		// Note: don't test for an embedded NUL here — a Vala/KeyFile string is
+		// NUL-terminated, so `"\0"` is an empty needle and `contains` would
+		// always match, rejecting every name.
+		if(name.contains("/") || name.contains("\\"))
+			return false;
+
+		return true;
+	}
+
 	void readWallpaperFile () {
+
+		// Reject traversal attempts in the configured wallpaper name before
+		// using it to build a filesystem path.
+		if(!isSafePathComponent(wallpaperName)) {
+			print(@"[ERROR]: unsafe wallpaper name rejected: $wallpaperName\n");
+			wallpaperName = "foggy_sunny_mountain";
+		}
 
 		// check if the wallpaper exists
 		// also, make sure the wallpaper name is valid
@@ -288,8 +357,12 @@ namespace Komorebi.Utilities {
 		dateTimeRotationY = wallpaperKeyFile.get_double ("DateTime", "RotationY");
 		dateTimeRotationZ = wallpaperKeyFile.get_double ("DateTime", "RotationZ");
 
-		dateTimePosition = wallpaperKeyFile.get_string ("DateTime", "Position");
-		dateTimeAlignment = wallpaperKeyFile.get_string ("DateTime", "Alignment");
+		dateTimePosition = validatedChoice (wallpaperKeyFile.get_string ("DateTime", "Position"),
+			{"top_left", "top_center", "top_right",
+			 "center_left", "center", "center_right",
+			 "bottom_left", "bottom_center", "bottom_right"}, "center");
+		dateTimeAlignment = validatedChoice (wallpaperKeyFile.get_string ("DateTime", "Alignment"),
+			{"start", "center", "end"}, "center");
 		dateTimeAlwaysOnTop = wallpaperKeyFile.get_boolean ("DateTime", "AlwaysOnTop");
 
 		dateTimeColor = wallpaperKeyFile.get_string ("DateTime", "Color");
@@ -304,6 +377,13 @@ namespace Komorebi.Utilities {
 
 		if(wallpaperType == "video") {
 			videoFileName = wallpaperKeyFile.get_string("Info", "VideoFileName");
+
+			// The video file must live inside the wallpaper's own directory.
+			if(!isSafePathComponent(videoFileName)) {
+				print(@"[ERROR]: unsafe video file name rejected: $videoFileName\n");
+				videoFileName = "";
+			}
+
 			wallpaperParallax = assetVisible = false;
 			return;
 		}
@@ -321,7 +401,8 @@ namespace Komorebi.Utilities {
 		// Asset
 		assetVisible = wallpaperKeyFile.get_boolean ("Asset", "Visible");
 
-		assetAnimationMode = wallpaperKeyFile.get_string ("Asset", "AnimationMode");
+		assetAnimationMode = validatedChoice (wallpaperKeyFile.get_string ("Asset", "AnimationMode"),
+			{"noanimation", "clouds", "light"}, "noanimation");
 		assetAnimationSpeed = wallpaperKeyFile.get_integer ("Asset", "AnimationSpeed");
 
 		assetWidth = wallpaperKeyFile.get_integer ("Asset", "Width");
